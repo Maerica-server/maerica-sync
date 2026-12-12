@@ -880,4 +880,157 @@ function Snapshot.QuestsCompleted(probe)
     return completed
 end
 
+-- Profession cooldowns the dashboard tracks. Mooncloth and Arcanite need the
+-- trade skill window open once so the recipe is seen; Salt Shaker is read from bags.
+local RECIPE_COOLDOWNS = {
+    ["Mooncloth"] = { id = "mooncloth", name = "Mooncloth" },
+    ["Transmute: Arcanite"] = { id = "arcanite", name = "Transmute: Arcanite" },
+}
+local SALT_SHAKER_ITEM = 15846
+local SALT_SHAKER_MAX = 3 * 86400 + 120
+
+local function copyPreviousCooldowns(previous)
+    local byId = {}
+    if type(previous) ~= "table" then
+        return byId
+    end
+    for _, row in ipairs(previous) do
+        if type(row) == "table" and type(row.id) == "string" and row.id ~= "" then
+            byId[row.id] = {
+                id = row.id,
+                name = type(row.name) == "string" and row.name or row.id,
+                readyAt = tonumber(row.readyAt) or 0,
+            }
+        end
+    end
+    return byId
+end
+
+local function containerCooldown(probe, bag, slot)
+    if probe.container == "C_Container" and C_Container.GetContainerItemCooldown then
+        return C_Container.GetContainerItemCooldown(bag, slot)
+    end
+    if GetContainerItemCooldown then
+        return GetContainerItemCooldown(bag, slot)
+    end
+end
+
+local function containerItemId(probe, bag, slot)
+    if probe.container == "C_Container" and C_Container.GetContainerItemID then
+        return C_Container.GetContainerItemID(bag, slot)
+    end
+    if GetContainerItemID then
+        return GetContainerItemID(bag, slot)
+    end
+    local row = containerItem(probe, "bag", bag, slot)
+    return row and row.itemId or nil
+end
+
+local function scanSaltShaker(probe, byId, now)
+    local lastBag = NUM_BAG_SLOTS or 4
+    local found = false
+    for bag = 0, lastBag do
+        for slot = 1, numSlots(probe, bag) do
+            if containerItemId(probe, bag, slot) == SALT_SHAKER_ITEM then
+                found = true
+                local start, duration = containerCooldown(probe, bag, slot)
+                local endsAt = 0
+                if start and duration and start > 0 and duration > 1.5 then
+                    local left = start + duration - GetTime()
+                    if left > 0 and left <= SALT_SHAKER_MAX then
+                        endsAt = now + math.floor(left)
+                    elseif left > SALT_SHAKER_MAX then
+                        -- Bad start time from the client; keep the previous value.
+                        return
+                    end
+                end
+                byId["salt-shaker"] = {
+                    id = "salt-shaker",
+                    name = "Salt Shaker",
+                    readyAt = endsAt,
+                }
+                return
+            end
+        end
+    end
+    -- Keep a still-running cooldown even if the shaker is in the bank or mail.
+    local previous = byId["salt-shaker"]
+    if not found and previous and (tonumber(previous.readyAt) or 0) <= now then
+        byId["salt-shaker"] = nil
+    end
+end
+
+local function tradeSkillName(index)
+    if GetTradeSkillInfo then
+        local name, skillType = GetTradeSkillInfo(index)
+        if skillType and skillType ~= "header" then
+            return name
+        end
+        return nil
+    end
+end
+
+local function tradeSkillRemaining(index)
+    if GetTradeSkillCooldown then
+        local remaining = GetTradeSkillCooldown(index)
+        if type(remaining) == "number" and remaining > 0 then
+            return remaining
+        end
+    end
+    return 0
+end
+
+local function scanTradeSkillRecipes(byId, now)
+    if not GetNumTradeSkills then
+        return false
+    end
+    local count = GetNumTradeSkills() or 0
+    if count < 1 then
+        return false
+    end
+    local found = false
+    for index = 1, count do
+        local name = tradeSkillName(index)
+        local tracked = name and RECIPE_COOLDOWNS[name]
+        if tracked then
+            found = true
+            byId[tracked.id] = {
+                id = tracked.id,
+                name = tracked.name,
+                readyAt = now + math.floor(tradeSkillRemaining(index)),
+            }
+        end
+    end
+    -- Only recipes in this window are updated. Opening Mining must not clear
+    -- a previously seen Mooncloth or Arcanite row from another profession.
+    return found
+end
+
+-- previous: last snapshot's cooldowns list. tradeSkillOpen: TRADE_SKILL frame is up.
+function Snapshot.Cooldowns(probe, previous, tradeSkillOpen)
+    local byId = copyPreviousCooldowns(previous)
+    local now = time()
+    if tradeSkillOpen then
+        scanTradeSkillRecipes(byId, now)
+    end
+    if probe.container ~= UNSUPPORTED then
+        scanSaltShaker(probe, byId, now)
+    end
+    local order = { "mooncloth", "arcanite", "salt-shaker" }
+    local list = Json.array()
+    local placed = {}
+    for _, id in ipairs(order) do
+        if byId[id] then
+            list[#list + 1] = byId[id]
+            placed[id] = true
+        end
+    end
+    for id, row in pairs(byId) do
+        if not placed[id] then
+            list[#list + 1] = row
+        end
+    end
+    return list
+end
+
 Snapshot.UNSUPPORTED = UNSUPPORTED

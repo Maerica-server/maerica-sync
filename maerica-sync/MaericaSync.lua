@@ -10,6 +10,7 @@ local state = {
     ready = false,
     bankOpen = false,
     bankScan = nil,
+    tradeSkillOpen = false,
     completed = nil,
     completedDirty = true,
     turnedIn = {},
@@ -120,6 +121,12 @@ local function buildCharacter()
         completedSource = probe.completed,
         completed = completedQuests(),
     }
+
+    char.cooldowns = Snapshot.Cooldowns(
+        probe,
+        previous and previous.cooldowns,
+        state.tradeSkillOpen
+    )
 
     return key, char
 end
@@ -293,6 +300,24 @@ function handlers.BANKFRAME_CLOSED()
         ns.Refresh()
     end
     state.bankOpen = false
+end
+
+function handlers.TRADE_SKILL_SHOW()
+    state.tradeSkillOpen = true
+    scheduleRefresh()
+end
+
+function handlers.TRADE_SKILL_UPDATE()
+    if state.tradeSkillOpen then
+        scheduleRefresh()
+    end
+end
+
+function handlers.TRADE_SKILL_CLOSE()
+    if state.tradeSkillOpen then
+        ns.Refresh()
+    end
+    state.tradeSkillOpen = false
 end
 
 function handlers.PLAYER_LOGOUT()
