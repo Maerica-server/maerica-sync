@@ -880,11 +880,15 @@ function Snapshot.QuestsCompleted(probe)
     return completed
 end
 
--- Profession cooldowns the dashboard tracks. Mooncloth and Arcanite need the
--- trade skill window open once so the recipe is seen; Salt Shaker is read from bags.
-local RECIPE_COOLDOWNS = {
-    ["Mooncloth"] = { id = "mooncloth", name = "Mooncloth" },
-    ["Transmute: Arcanite"] = { id = "arcanite", name = "Transmute: Arcanite" },
+-- Profession cooldowns the dashboard tracks. Spell ids work without opening the
+-- trade skill window; the open-window scan is a fallback. Salt Shaker is an item.
+local SPELL_COOLDOWNS = {
+    { id = "mooncloth", name = "Mooncloth", spellId = 18560, maxSeconds = 4 * 86400 + 120 },
+    { id = "arcanite", name = "Transmute: Arcanite", spellId = 17187, maxSeconds = 2 * 86400 + 120 },
+}
+local RECIPE_BY_NAME = {
+    ["Mooncloth"] = SPELL_COOLDOWNS[1],
+    ["Transmute: Arcanite"] = SPELL_COOLDOWNS[2],
 }
 local SALT_SHAKER_ITEM = 15846
 local SALT_SHAKER_MAX = 3 * 86400 + 120
@@ -904,6 +908,69 @@ local function copyPreviousCooldowns(previous)
         end
     end
     return byId
+end
+
+local function playerKnowsSpell(spellId)
+    if IsPlayerSpell and IsPlayerSpell(spellId) then
+        return true
+    end
+    if IsSpellKnown and IsSpellKnown(spellId) then
+        return true
+    end
+    if C_SpellBook and C_SpellBook.IsSpellInSpellBook then
+        local ok, known = pcall(C_SpellBook.IsSpellInSpellBook, spellId)
+        if ok and known then
+            return true
+        end
+    end
+    return false
+end
+
+local function spellCooldownRemaining(spellId)
+    if C_Spell and C_Spell.GetSpellCooldown then
+        local info = C_Spell.GetSpellCooldown(spellId)
+        if type(info) == "table" then
+            local start = info.startTime or 0
+            local duration = info.duration or 0
+            if start > 0 and duration > 1.5 then
+                local left = start + duration - GetTime()
+                if left > 0 then
+                    return left
+                end
+            end
+            return 0
+        end
+    end
+    if GetSpellCooldown then
+        local start, duration = GetSpellCooldown(spellId)
+        if start and duration and start > 0 and duration > 1.5 then
+            local left = start + duration - GetTime()
+            if left > 0 then
+                return left
+            end
+        end
+        return 0
+    end
+    return nil
+end
+
+local function scanSpellRecipes(byId, now)
+    for _, tracked in ipairs(SPELL_COOLDOWNS) do
+        if playerKnowsSpell(tracked.spellId) then
+            local left = spellCooldownRemaining(tracked.spellId)
+            if left ~= nil then
+                if left > tracked.maxSeconds then
+                    -- Keep the previous value on a bad client reading.
+                else
+                    byId[tracked.id] = {
+                        id = tracked.id,
+                        name = tracked.name,
+                        readyAt = now + math.floor(left),
+                    }
+                end
+            end
+        end
+    end
 end
 
 local function containerCooldown(probe, bag, slot)
@@ -991,7 +1058,7 @@ local function scanTradeSkillRecipes(byId, now)
     local found = false
     for index = 1, count do
         local name = tradeSkillName(index)
-        local tracked = name and RECIPE_COOLDOWNS[name]
+        local tracked = name and RECIPE_BY_NAME[name]
         if tracked then
             found = true
             byId[tracked.id] = {
@@ -1001,8 +1068,6 @@ local function scanTradeSkillRecipes(byId, now)
             }
         end
     end
-    -- Only recipes in this window are updated. Opening Mining must not clear
-    -- a previously seen Mooncloth or Arcanite row from another profession.
     return found
 end
 
@@ -1010,6 +1075,7 @@ end
 function Snapshot.Cooldowns(probe, previous, tradeSkillOpen)
     local byId = copyPreviousCooldowns(previous)
     local now = time()
+    scanSpellRecipes(byId, now)
     if tradeSkillOpen then
         scanTradeSkillRecipes(byId, now)
     end
