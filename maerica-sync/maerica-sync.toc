@@ -2,7 +2,7 @@
 ## Title: Maerica Sync
 ## Notes: Read-only character snapshot for WoW Forever. Each character has their own SavedVariables file.
 ## Author: Maerica
-## Version: 0.2.7
+## Version: 0.2.8
 ## SavedVariablesPerCharacter: MaericaSyncDB
 ## IconTexture: Interface\AddOns\maerica-sync\icon
 

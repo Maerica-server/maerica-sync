@@ -917,6 +917,15 @@ local function playerKnowsSpell(spellId)
     if IsSpellKnown and IsSpellKnown(spellId) then
         return true
     end
+    if FindSpellBookSlotBySpellID and FindSpellBookSlotBySpellID(spellId) then
+        return true
+    end
+    if C_SpellBook and C_SpellBook.FindSpellBookSlotForSpell then
+        local ok, slot = pcall(C_SpellBook.FindSpellBookSlotForSpell, spellId)
+        if ok and slot then
+            return true
+        end
+    end
     if C_SpellBook and C_SpellBook.IsSpellInSpellBook then
         local ok, known = pcall(C_SpellBook.IsSpellInSpellBook, spellId)
         if ok and known then
