@@ -935,6 +935,8 @@ local function playerKnowsSpell(spellId)
     return false
 end
 
+-- Profession recipes often report 0 from GetSpellCooldown even while on CD.
+-- Only trust a positive remaining time from the spell API.
 local function spellCooldownRemaining(spellId)
     if C_Spell and C_Spell.GetSpellCooldown then
         local info = C_Spell.GetSpellCooldown(spellId)
@@ -947,7 +949,7 @@ local function spellCooldownRemaining(spellId)
                     return left
                 end
             end
-            return 0
+            return nil
         end
     end
     if GetSpellCooldown then
@@ -958,7 +960,6 @@ local function spellCooldownRemaining(spellId)
                 return left
             end
         end
-        return 0
     end
     return nil
 end
@@ -967,17 +968,23 @@ local function scanSpellRecipes(byId, now)
     for _, tracked in ipairs(SPELL_COOLDOWNS) do
         if playerKnowsSpell(tracked.spellId) then
             local left = spellCooldownRemaining(tracked.spellId)
-            if left ~= nil then
-                if left > tracked.maxSeconds then
-                    -- Keep the previous value on a bad client reading.
-                else
-                    byId[tracked.id] = {
-                        id = tracked.id,
-                        name = tracked.name,
-                        readyAt = now + math.floor(left),
-                    }
-                end
+            if left and left > 0 and left <= tracked.maxSeconds then
+                byId[tracked.id] = {
+                    id = tracked.id,
+                    name = tracked.name,
+                    readyAt = now + math.floor(left),
+                }
+            elseif not byId[tracked.id] then
+                -- Known recipe with no prior row and no usable spell CD: mark ready
+                -- only when we have never stored a timer (first sighting).
+                byId[tracked.id] = {
+                    id = tracked.id,
+                    name = tracked.name,
+                    readyAt = 0,
+                }
             end
+            -- If a previous readyAt is still in the future, keep it. Spell APIs
+            -- for tradeskills often lie and say ready while the CD is running.
         end
     end
 end
@@ -1046,6 +1053,45 @@ local function tradeSkillName(index)
     end
 end
 
+local scanTip
+
+-- Parse "Cooldown remaining: 2 Days 5 Hours" from the recipe tooltip.
+local function tipRemaining(index)
+    if not SetTradeSkillItem then
+        return nil
+    end
+    local ok, left = pcall(function()
+        if not scanTip then
+            scanTip = CreateFrame("GameTooltip", "MaericaSyncCdTip", nil, "GameTooltipTemplate")
+        end
+        scanTip:SetOwner(UIParent, "ANCHOR_NONE")
+        scanTip:ClearLines()
+        scanTip:SetTradeSkillItem(index)
+        for i = 1, scanTip:NumLines() or 0 do
+            local fs = _G["MaericaSyncCdTipTextLeft" .. i]
+            local txt = fs and fs:GetText()
+            if txt then
+                local rest = txt:match("[Cc]ooldown [Rr]emaining:?%s*(.+)")
+                if rest then
+                    local days = tonumber(rest:match("(%d+)%s*[Dd]ay")) or 0
+                    local hours = tonumber(rest:match("(%d+)%s*[Hh]o?u?r")) or 0
+                    local mins = tonumber(rest:match("(%d+)%s*[Mm]in")) or 0
+                    local secs = tonumber(rest:match("(%d+)%s*[Ss]ec")) or 0
+                    local total = days * 86400 + hours * 3600 + mins * 60 + secs
+                    if total > 0 then
+                        return total
+                    end
+                end
+            end
+        end
+        return nil
+    end)
+    if ok then
+        return left
+    end
+    return nil
+end
+
 local function tradeSkillRemaining(index)
     if GetTradeSkillCooldown then
         local remaining = GetTradeSkillCooldown(index)
@@ -1053,7 +1099,7 @@ local function tradeSkillRemaining(index)
             return remaining
         end
     end
-    return 0
+    return tipRemaining(index)
 end
 
 local function scanTradeSkillRecipes(byId, now)
@@ -1070,10 +1116,11 @@ local function scanTradeSkillRecipes(byId, now)
         local tracked = name and RECIPE_BY_NAME[name]
         if tracked then
             found = true
+            local left = tradeSkillRemaining(index) or 0
             byId[tracked.id] = {
                 id = tracked.id,
                 name = tracked.name,
-                readyAt = now + math.floor(tradeSkillRemaining(index)),
+                readyAt = now + math.floor(left),
             }
         end
     end
@@ -1084,8 +1131,15 @@ end
 function Snapshot.Cooldowns(probe, previous, tradeSkillOpen)
     local byId = copyPreviousCooldowns(previous)
     local now = time()
+    -- Drop expired timers so "ready" can stick after the wall clock passes.
+    for id, row in pairs(byId) do
+        if (tonumber(row.readyAt) or 0) > 0 and (tonumber(row.readyAt) or 0) <= now then
+            row.readyAt = 0
+        end
+    end
     scanSpellRecipes(byId, now)
     if tradeSkillOpen then
+        -- Open profession window is authoritative (API or tooltip text).
         scanTradeSkillRecipes(byId, now)
     end
     if probe.container ~= UNSUPPORTED then
