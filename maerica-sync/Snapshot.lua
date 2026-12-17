@@ -951,8 +951,9 @@ local function recipeIsLearned(spellId)
 end
 
 -- Forever's profession UI uses this. Returns seconds left, or 0 when ready.
--- Returns nil when the client has no answer (keep any previous timer).
-local function modernRecipeRemaining(spellId)
+-- Returns nil when the client has no trustworthy answer (keep any previous timer).
+-- `authoritative` means the profession UI is open — only then is "ready" trusted.
+local function modernRecipeRemaining(spellId, authoritative)
     if not (C_TradeSkillUI and C_TradeSkillUI.GetRecipeCooldown) then
         return nil
     end
@@ -963,8 +964,11 @@ local function modernRecipeRemaining(spellId)
     if type(cooldown) == "number" and cooldown > 0 then
         return cooldown
     end
-    -- nil / 0 means ready in Blizzard's own profession UI.
-    return 0
+    if authoritative then
+        -- Blizzard's profession frame treats nil/0 as ready while the recipe is shown.
+        return 0
+    end
+    return nil
 end
 
 -- Only trust a positive remaining time from the spellbook cooldown API.
@@ -999,7 +1003,7 @@ end
 local function scanRecipeCooldowns(byId, now, authoritative)
     for _, tracked in ipairs(SPELL_COOLDOWNS) do
         local learned = recipeIsLearned(tracked.spellId)
-        local left = modernRecipeRemaining(tracked.spellId)
+        local left = modernRecipeRemaining(tracked.spellId, authoritative)
         if left == nil then
             left = spellCooldownRemaining(tracked.spellId)
         end
@@ -1009,7 +1013,7 @@ local function scanRecipeCooldowns(byId, now, authoritative)
                 name = tracked.name,
                 readyAt = now + math.floor(left),
             }
-        elseif left == 0 and learned and (authoritative or not byId[tracked.id] or (tonumber(byId[tracked.id].readyAt) or 0) <= now) then
+        elseif left == 0 and learned and authoritative then
             byId[tracked.id] = {
                 id = tracked.id,
                 name = tracked.name,
@@ -1022,8 +1026,8 @@ local function scanRecipeCooldowns(byId, now, authoritative)
                 readyAt = 0,
             }
         end
-        -- Otherwise keep a previous future readyAt (modern/spell APIs often lie
-        -- and report ready while the real tradeskill CD is still running).
+        -- Otherwise keep a previous future readyAt. Closed-window APIs often
+        -- report ready while the real tradeskill CD is still running.
     end
 end
 
