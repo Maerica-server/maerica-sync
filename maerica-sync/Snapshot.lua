@@ -880,8 +880,8 @@ function Snapshot.QuestsCompleted(probe)
     return completed
 end
 
--- Profession cooldowns the dashboard tracks. Spell ids work without opening the
--- trade skill window; the open-window scan is a fallback. Salt Shaker is an item.
+-- Profession cooldowns the dashboard tracks. Forever uses C_TradeSkillUI (no
+-- classic GetTradeSkill* globals). Salt Shaker is an item cooldown in bags.
 local SPELL_COOLDOWNS = {
     { id = "mooncloth", name = "Mooncloth", spellId = 18560, maxSeconds = 4 * 86400 + 120 },
     { id = "arcanite", name = "Transmute: Arcanite", spellId = 17187, maxSeconds = 2 * 86400 + 120 },
@@ -935,8 +935,39 @@ local function playerKnowsSpell(spellId)
     return false
 end
 
--- Profession recipes often report 0 from GetSpellCooldown even while on CD.
--- Only trust a positive remaining time from the spell API.
+local function recipeIsLearned(spellId)
+    if C_TradeSkillUI and C_TradeSkillUI.GetRecipeInfo then
+        local ok, info = pcall(C_TradeSkillUI.GetRecipeInfo, spellId)
+        if ok and type(info) == "table" then
+            if info.learned == false then
+                return false
+            end
+            if info.learned == true then
+                return true
+            end
+        end
+    end
+    return playerKnowsSpell(spellId)
+end
+
+-- Forever's profession UI uses this. Returns seconds left, or 0 when ready.
+-- Returns nil when the client has no answer (keep any previous timer).
+local function modernRecipeRemaining(spellId)
+    if not (C_TradeSkillUI and C_TradeSkillUI.GetRecipeCooldown) then
+        return nil
+    end
+    local ok, cooldown = pcall(C_TradeSkillUI.GetRecipeCooldown, spellId)
+    if not ok then
+        return nil
+    end
+    if type(cooldown) == "number" and cooldown > 0 then
+        return cooldown
+    end
+    -- nil / 0 means ready in Blizzard's own profession UI.
+    return 0
+end
+
+-- Only trust a positive remaining time from the spellbook cooldown API.
 local function spellCooldownRemaining(spellId)
     if C_Spell and C_Spell.GetSpellCooldown then
         local info = C_Spell.GetSpellCooldown(spellId)
@@ -964,28 +995,35 @@ local function spellCooldownRemaining(spellId)
     return nil
 end
 
-local function scanSpellRecipes(byId, now)
+-- authoritative: profession window is open, so a "ready" answer is trustworthy.
+local function scanRecipeCooldowns(byId, now, authoritative)
     for _, tracked in ipairs(SPELL_COOLDOWNS) do
-        if playerKnowsSpell(tracked.spellId) then
-            local left = spellCooldownRemaining(tracked.spellId)
-            if left and left > 0 and left <= tracked.maxSeconds then
-                byId[tracked.id] = {
-                    id = tracked.id,
-                    name = tracked.name,
-                    readyAt = now + math.floor(left),
-                }
-            elseif not byId[tracked.id] then
-                -- Known recipe with no prior row and no usable spell CD: mark ready
-                -- only when we have never stored a timer (first sighting).
-                byId[tracked.id] = {
-                    id = tracked.id,
-                    name = tracked.name,
-                    readyAt = 0,
-                }
-            end
-            -- If a previous readyAt is still in the future, keep it. Spell APIs
-            -- for tradeskills often lie and say ready while the CD is running.
+        local learned = recipeIsLearned(tracked.spellId)
+        local left = modernRecipeRemaining(tracked.spellId)
+        if left == nil then
+            left = spellCooldownRemaining(tracked.spellId)
         end
+        if left and left > 0 and left <= tracked.maxSeconds then
+            byId[tracked.id] = {
+                id = tracked.id,
+                name = tracked.name,
+                readyAt = now + math.floor(left),
+            }
+        elseif left == 0 and learned and (authoritative or not byId[tracked.id] or (tonumber(byId[tracked.id].readyAt) or 0) <= now) then
+            byId[tracked.id] = {
+                id = tracked.id,
+                name = tracked.name,
+                readyAt = 0,
+            }
+        elseif learned and not byId[tracked.id] then
+            byId[tracked.id] = {
+                id = tracked.id,
+                name = tracked.name,
+                readyAt = 0,
+            }
+        end
+        -- Otherwise keep a previous future readyAt (modern/spell APIs often lie
+        -- and report ready while the real tradeskill CD is still running).
     end
 end
 
@@ -1127,6 +1165,23 @@ local function scanTradeSkillRecipes(byId, now)
     return found
 end
 
+local function professionUiOpen(tradeSkillOpen)
+    if tradeSkillOpen then
+        return true
+    end
+    -- Forever may keep the modern professions frame open without the classic flag.
+    if C_TradeSkillUI and C_TradeSkillUI.GetBaseProfessionInfo then
+        local ok, info = pcall(C_TradeSkillUI.GetBaseProfessionInfo)
+        if ok and type(info) == "table" and (info.professionID or info.skillLineID or info.parentProfessionID) then
+            local id = info.professionID or info.skillLineID or info.parentProfessionID
+            if type(id) == "number" and id > 0 then
+                return true
+            end
+        end
+    end
+    return false
+end
+
 -- previous: last snapshot's cooldowns list. tradeSkillOpen: TRADE_SKILL frame is up.
 function Snapshot.Cooldowns(probe, previous, tradeSkillOpen)
     local byId = copyPreviousCooldowns(previous)
@@ -1137,9 +1192,10 @@ function Snapshot.Cooldowns(probe, previous, tradeSkillOpen)
             row.readyAt = 0
         end
     end
-    scanSpellRecipes(byId, now)
-    if tradeSkillOpen then
-        -- Open profession window is authoritative (API or tooltip text).
+    local open = professionUiOpen(tradeSkillOpen)
+    scanRecipeCooldowns(byId, now, open)
+    if open then
+        -- Classic Era fallback when GetTradeSkill* still exists.
         scanTradeSkillRecipes(byId, now)
     end
     if probe.container ~= UNSUPPORTED then

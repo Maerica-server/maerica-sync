@@ -307,10 +307,19 @@ function handlers.TRADE_SKILL_SHOW()
     scheduleRefresh()
 end
 
+function handlers.TRADE_SKILL_LIST_UPDATE()
+    state.tradeSkillOpen = true
+    scheduleRefresh()
+end
+
 function handlers.TRADE_SKILL_UPDATE()
-    if state.tradeSkillOpen then
-        scheduleRefresh()
-    end
+    state.tradeSkillOpen = true
+    scheduleRefresh()
+end
+
+function handlers.CRAFTING_DETAILS_UPDATE()
+    state.tradeSkillOpen = true
+    scheduleRefresh()
 end
 
 function handlers.TRADE_SKILL_CLOSE()
