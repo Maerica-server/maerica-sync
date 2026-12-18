@@ -893,6 +893,18 @@ local RECIPE_BY_NAME = {
 local SALT_SHAKER_ITEM = 15846
 local SALT_SHAKER_MAX = 3 * 86400 + 120
 
+-- Forever can return secret numbers from cooldown APIs. Tainted addon code
+-- cannot compare or do arithmetic on them, so drop them and keep the last timer.
+local function plainNumber(value)
+    if issecretvalue and issecretvalue(value) then
+        return nil
+    end
+    if type(value) ~= "number" then
+        return nil
+    end
+    return value
+end
+
 local function copyPreviousCooldowns(previous)
     local byId = {}
     if type(previous) ~= "table" then
@@ -961,7 +973,8 @@ local function modernRecipeRemaining(spellId, authoritative)
     if not ok then
         return nil
     end
-    if type(cooldown) == "number" and cooldown > 0 then
+    cooldown = plainNumber(cooldown)
+    if cooldown and cooldown > 0 then
         return cooldown
     end
     if authoritative then
@@ -976,9 +989,9 @@ local function spellCooldownRemaining(spellId)
     if C_Spell and C_Spell.GetSpellCooldown then
         local info = C_Spell.GetSpellCooldown(spellId)
         if type(info) == "table" then
-            local start = info.startTime or 0
-            local duration = info.duration or 0
-            if start > 0 and duration > 1.5 then
+            local start = plainNumber(info.startTime)
+            local duration = plainNumber(info.duration)
+            if start and duration and start > 0 and duration > 1.5 then
                 local left = start + duration - GetTime()
                 if left > 0 then
                     return left
@@ -989,6 +1002,8 @@ local function spellCooldownRemaining(spellId)
     end
     if GetSpellCooldown then
         local start, duration = GetSpellCooldown(spellId)
+        start = plainNumber(start)
+        duration = plainNumber(duration)
         if start and duration and start > 0 and duration > 1.5 then
             local left = start + duration - GetTime()
             if left > 0 then
@@ -1007,6 +1022,7 @@ local function scanRecipeCooldowns(byId, now, authoritative)
         if left == nil then
             left = spellCooldownRemaining(tracked.spellId)
         end
+        left = plainNumber(left)
         if left and left > 0 and left <= tracked.maxSeconds then
             byId[tracked.id] = {
                 id = tracked.id,
@@ -1059,6 +1075,8 @@ local function scanSaltShaker(probe, byId, now)
             if containerItemId(probe, bag, slot) == SALT_SHAKER_ITEM then
                 found = true
                 local start, duration = containerCooldown(probe, bag, slot)
+                start = plainNumber(start)
+                duration = plainNumber(duration)
                 local endsAt = 0
                 if start and duration and start > 0 and duration > 1.5 then
                     local left = start + duration - GetTime()
@@ -1136,8 +1154,8 @@ end
 
 local function tradeSkillRemaining(index)
     if GetTradeSkillCooldown then
-        local remaining = GetTradeSkillCooldown(index)
-        if type(remaining) == "number" and remaining > 0 then
+        local remaining = plainNumber(GetTradeSkillCooldown(index))
+        if remaining and remaining > 0 then
             return remaining
         end
     end
@@ -1176,9 +1194,9 @@ local function professionUiOpen(tradeSkillOpen)
     -- Forever may keep the modern professions frame open without the classic flag.
     if C_TradeSkillUI and C_TradeSkillUI.GetBaseProfessionInfo then
         local ok, info = pcall(C_TradeSkillUI.GetBaseProfessionInfo)
-        if ok and type(info) == "table" and (info.professionID or info.skillLineID or info.parentProfessionID) then
-            local id = info.professionID or info.skillLineID or info.parentProfessionID
-            if type(id) == "number" and id > 0 then
+        if ok and type(info) == "table" then
+            local id = plainNumber(info.professionID) or plainNumber(info.skillLineID) or plainNumber(info.parentProfessionID)
+            if id and id > 0 then
                 return true
             end
         end
@@ -1186,25 +1204,7 @@ local function professionUiOpen(tradeSkillOpen)
     return false
 end
 
--- previous: last snapshot's cooldowns list. tradeSkillOpen: TRADE_SKILL frame is up.
-function Snapshot.Cooldowns(probe, previous, tradeSkillOpen)
-    local byId = copyPreviousCooldowns(previous)
-    local now = time()
-    -- Drop expired timers so "ready" can stick after the wall clock passes.
-    for id, row in pairs(byId) do
-        if (tonumber(row.readyAt) or 0) > 0 and (tonumber(row.readyAt) or 0) <= now then
-            row.readyAt = 0
-        end
-    end
-    local open = professionUiOpen(tradeSkillOpen)
-    scanRecipeCooldowns(byId, now, open)
-    if open then
-        -- Classic Era fallback when GetTradeSkill* still exists.
-        scanTradeSkillRecipes(byId, now)
-    end
-    if probe.container ~= UNSUPPORTED then
-        scanSaltShaker(probe, byId, now)
-    end
+local function cooldownList(byId)
     local order = { "mooncloth", "arcanite", "salt-shaker" }
     local list = Json.array()
     local placed = {}
@@ -1220,6 +1220,34 @@ function Snapshot.Cooldowns(probe, previous, tradeSkillOpen)
         end
     end
     return list
+end
+
+-- previous: last snapshot's cooldowns list. tradeSkillOpen: TRADE_SKILL frame is up.
+function Snapshot.Cooldowns(probe, previous, tradeSkillOpen)
+    local byId = copyPreviousCooldowns(previous)
+    local ok = pcall(function()
+        local now = time()
+        -- Drop expired timers so "ready" can stick after the wall clock passes.
+        for _, row in pairs(byId) do
+            if (tonumber(row.readyAt) or 0) > 0 and (tonumber(row.readyAt) or 0) <= now then
+                row.readyAt = 0
+            end
+        end
+        local open = professionUiOpen(tradeSkillOpen)
+        scanRecipeCooldowns(byId, now, open)
+        if open then
+            -- Classic Era fallback when GetTradeSkill* still exists.
+            scanTradeSkillRecipes(byId, now)
+        end
+        if probe.container ~= UNSUPPORTED then
+            scanSaltShaker(probe, byId, now)
+        end
+    end)
+    if not ok then
+        -- Keep the last good timers if a cooldown API throws (secret values, missing APIs).
+        return cooldownList(copyPreviousCooldowns(previous))
+    end
+    return cooldownList(byId)
 end
 
 Snapshot.UNSUPPORTED = UNSUPPORTED
